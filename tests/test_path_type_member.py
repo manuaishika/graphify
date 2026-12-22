@@ -315,3 +315,52 @@ def test_undirected_edge_with_markers_keeps_its_direction():
     assert _find_node_tiers(G, "Report.Builder")[1] == []
     _nid, _, err = _resolve_path_endpoint(G, "Go.Missing")
     assert err is None
+
+
+def _two_file_graph(tmp_path) -> Path:
+    return _write_nodes(tmp_path, [
+        ("a_run", ".Run()", "a/Exporter.cs", "L3"),
+        ("a_pdf", "PdfReport", "a/Pdf.cs", "L1"),
+        ("a_pdf_build", ".Build()", "a/Pdf.cs", "L2"),
+        ("b_pdf", "PdfReport", "b/Pdf.cs", "L1"),
+        ("b_pdf_build", ".Build()", "b/Pdf.cs", "L2"),
+    ], [
+        ("a_pdf", "a_pdf_build", "method"),
+        ("b_pdf", "b_pdf_build", "method"),
+        ("a_run", "a_pdf_build", "calls"),
+    ])
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("a/Pdf.cs::PdfReport.Build", "a_pdf_build"),
+    ("b/Pdf.cs::PdfReport.Build", "b_pdf_build"),
+    ("b/Pdf.cs::PdfReport.Build()", "b_pdf_build"),
+])
+def test_path_scoped_type_member_picks_that_files_member(tmp_path, query, expected):
+    """#5920: `path::Type.Member` combines #3485's file scope with #4884's member
+    lookup. The label is `.Build()`, so matching the whole `PdfReport.Build`
+    against labels found nothing and the query fell back to ambiguous scoring --
+    leaving no way to pick one of two same-named members by file."""
+    G = _load(_two_file_graph(tmp_path))
+    assert _find_node_tiers(G, query)[0] == [expected]
+    assert _resolve_path_endpoint(G, query)[0] == expected
+
+
+def test_path_scoped_type_member_routes(monkeypatch, capsys, tmp_path):
+    gp = _two_file_graph(tmp_path)
+    code, out, err = _path(monkeypatch, capsys, gp, "Run", "a/Pdf.cs::PdfReport.Build")
+    assert code == 0, err
+    assert "Shortest path (1 hops):" in out
+
+
+def test_path_scoped_type_member_does_not_leave_the_file(tmp_path):
+    """The member must be declared in the named file, not just somewhere."""
+    G = _load(_two_file_graph(tmp_path))
+    assert not set(_find_node_tiers(G, "a/Exporter.cs::PdfReport.Build")[0]) & {
+        "a_pdf_build", "b_pdf_build"}
+
+
+def test_path_scoped_type_member_on_an_extracted_graph(report_graph):
+    G = _load(report_graph)
+    assert _find_node_tiers(G, "Report.cs::PdfReport.Build")[0] == ["report_pdfreport_build"]
+    assert _find_node_tiers(G, "Report.cs::CsvReport.Build()")[0] == ["report_csvreport_build"]

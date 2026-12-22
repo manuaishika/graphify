@@ -2203,17 +2203,21 @@ def _resolve_path_scoped_symbol(G: nx.Graph, path_part: str, symbol_part: str) -
         G.nodes(data=True) if candidate_ids is None
         else ((nid, G.nodes[nid]) for nid in candidate_ids)
     )
-    matches: list[str] = []
-    for nid, d in node_iter:
+
+    def _in_path(d: dict) -> bool:
         source_file = d.get("source_file") or ""
         source_tokens = " ".join(_search_tokens(source_file))
         norm_source = _strip_diacritics(source_file).lower().strip()
-        if not (
+        return bool(
             source_tokens == path_tokens
             or norm_source == norm_path_query
             or (norm_path_query and norm_source.endswith("/" + norm_path_query))
             or (path_tokens and source_tokens.endswith(" " + path_tokens))
-        ):
+        )
+
+    matches: list[str] = []
+    for nid, d in node_iter:
+        if not _in_path(d):
             continue
         norm_label = d.get("norm_label") or _strip_diacritics(d.get("label") or "").lower()
         bare_label = norm_label.rstrip("()")
@@ -2225,6 +2229,14 @@ def _resolve_path_scoped_symbol(G: nx.Graph, path_part: str, symbol_part: str) -
             or norm_symbol_query == norm_label or norm_symbol_query == bare_label
         ):
             matches.append(nid)
+    if not matches and _split_qualified_member(symbol_part):
+        # `path::Type.Member` (#5920): a member's label is `.Member()`, so the
+        # qualified name matches no label above. Resolve it through the type's
+        # membership edges (#4884) and keep only members declared in the file.
+        matches = [
+            nid for nid in _resolve_qualified_member(G, symbol_part)
+            if _in_path(G.nodes[nid])
+        ]
     return matches
 
 
